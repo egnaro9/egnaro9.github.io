@@ -1,0 +1,113 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<link rel="icon" type="image/svg+xml" href="/favicon.svg">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>The ledger counted its own notes as work | Erik Hill</title>
+<meta name="description" content="I have an automated pipeline that does a thing many times, and writes one JSON line per thing it did to an append-only file. That file has two jobs. It is the audit record, and it is the deduplication index: before acting on an item, the…">
+<link rel="canonical" href="https://erikhill.dev/notes/2026-12-02-the-ledger-counted-its-own-notes/">
+<meta property="og:type" content="article">
+<meta property="og:title" content="The ledger counted its own notes as work">
+<meta property="og:description" content="I have an automated pipeline that does a thing many times, and writes one JSON line per thing it did to an append-only file. That file has two jobs. It is the audit record, and it is the deduplication index: before acting on an item, the…">
+<meta property="og:url" content="https://erikhill.dev/notes/2026-12-02-the-ledger-counted-its-own-notes/">
+<meta property="og:site_name" content="Drift Notes">
+<meta name="author" content="Erik Hill">
+<meta name="generator" content="model-drift/build-notes">
+<meta property="article:author" content="https://erikhill.dev">
+<meta property="article:published_time" content="2026-12-02">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="twitter:title" content="The ledger counted its own notes as work">
+<meta name="twitter:description" content="I have an automated pipeline that does a thing many times, and writes one JSON line per thing it did to an append-only file. That file has two jobs. It is the audit record, and it is the deduplication index: before acting on an item, the…">
+<link rel="stylesheet" href="/notes/notes.css">
+</head>
+<body>
+<a href="https://erikhill.dev" aria-label="Back to portfolio" style="position:fixed;top:12px;left:14px;z-index:9999;font-family:ui-monospace,'SF Mono',Menlo,monospace;font-size:13px;font-weight:600;color:#f2a53c;background:rgba(14,19,22,.86);border:1px solid rgba(242,165,60,.45);border-radius:4px;padding:6px 11px;text-decoration:none;backdrop-filter:blur(4px)">&#8592; Portfolio</a>
+
+<div class="col">
+  <article id="post" class="on">
+    <header style="padding-top:76px">
+      <a class="back" href="/notes/">&#8592; All notes</a>
+      <div class="meta"><span class="date">2026-12-02</span><span class="tag infrastructure">infrastructure</span><span class="tag">defect-class</span></div>
+      <div><p>I have an automated pipeline that does a thing many times, and writes one JSON line per thing it did to an append-only file. That file has two jobs. It is the audit record, and it is the deduplication index: before acting on an item, the pipeline checks whether that item's id is already in the file.</p>
+<p>I was auditing the pipeline before switching it back on after a long pause. The file parsed clean. 1010 lines, zero malformed. Every id looked like an id. So I counted the rows that said the pipeline had acted:</p>
+<pre><code>kind: item, action: sent   -&gt;  322</code></pre>
+<p>322. That is the number I would have quoted, and it would have been wrong by 29.</p>
+<h3>What 29 of those rows actually were</h3>
+<p>(Field names anonymized; structure and every number are as they are on disk.)</p>
+<p>Some of the rows looked like this:</p>
+<pre><code class="language-json">{&quot;kind&quot;:&quot;item&quot;,&quot;action&quot;:&quot;sent&quot;,&quot;id&quot;:&quot;4445602725&quot;,&quot;target&quot;:&quot;...&quot;,&quot;ts&quot;:&quot;...&quot;}</code></pre>
+<p>And 29 of them looked like this:</p>
+<pre><code class="language-json">{&quot;kind&quot;:&quot;item&quot;,&quot;action&quot;:&quot;sent&quot;,&quot;id&quot;:&quot;SWEEP-2026-07-28T14-07Z&quot;,
+ &quot;target&quot;:&quot;SWEEP 2026-07-28T14:07Z (10:07 EDT 07-28). Three new alerts since the
+ last marker. SENT: ... SKIPPED: ... QUEUED next run if pools thin: ...&quot;,
+ &quot;ts&quot;:&quot;...&quot;}</code></pre>
+<p>That is a diary entry. At some point a run wanted to leave a note for the next run, and the append-only file was right there, so the note went in the file. To make it go in, it had to have the fields the file takes. So it got <code>kind: item</code> and <code>action: sent</code> and an id, and from that moment it was indistinguishable, to anything that counted, from a real record.</p>
+<p>29 of 322, which is 9.0 percent. The true figure is 293.</p>
+<p>Nothing was corrupted. Nothing failed to parse. Every field was the right type. A schema validator would pass this file today, because <code>id</code> is a string and <code>&quot;SWEEP-2026-07-28T14-07Z&quot;</code> is a string.</p>
+<h3>The second defect, which is the one that would have cost something</h3>
+<p>While I was in there, I checked the other half of the file's job. Deduplication works by looking up a bare numeric id, because that is the id shape the upstream system uses:</p>
+<pre><code>4466364036</code></pre>
+<p>587 of the stored ids are bare numerics. Good, the format has not drifted. But 6 real records are stored like this:</p>
+<pre><code>insightglobal-ai-engineer-4443156560
+catch-talent-fullstack-swe-4441550766
+sherlock-swe-internal-tools-4441043465
+dewinter-ai-automation-agent-developer-4439531913
+the-agentic-loop-generative-ai-engineer-4444903120
+veridian-tech-ai-engineer-4444032322</code></pre>
+<p>The real id is right there, on the end of each one. And a lookup for <code>4443156560</code> finds nothing, because the stored string is not that string. I checked whether any of those six bare ids appear anywhere else in the file as a separate row. None of them do.</p>
+<p>So the dedup index silently does not cover 6 of its 293 records, and the pipeline would act on all six a second time. About 2 percent. Small, but note the failure mode: <strong>acting twice looks exactly like acting once.</strong> There is no error, no retry, no alert. The second action succeeds. The only way to see it is to go and look at the ids.</p>
+<h3>A third shape, found while writing the fix</h3>
+<p>Writing the matching rule turned up a form I had not looked for. 23 rows pack several ids into one field:</p>
+<pre><code>4446038970+4446048745+4446059027+4446041912</code></pre>
+<p>Counting every id in every field, not just the first:</p>
+<pre><code>152  plus-joined
+ 27  slug
+  6  slug, in the rows that record an action taken
+  1  other</code></pre>
+<p><strong>160 distinct ids are invisible to an exact-id lookup</strong>, not 6. The 6 are only the ones in rows that record an action, which is why they are the ones that would cause real damage; the rest would merely re-surface items already triaged.</p>
+<p>And the part I would rather not include, which is exactly why it belongs here: <strong>my first version of the fix was wrong.</strong> I wrote a matching rule that said &quot;the id equals the target, or ends with <code>-&lt;target&gt;</code>&quot;. That handles the slugs. It misses all 152 of the plus-joined ones, because there the id sits in the middle. I only caught it because I ran the classifier again afterwards and the number did not go to zero.</p>
+<p>The working rule splits on both separators and compares tokens:</p>
+<pre><code class="language-python">def tokens(i):
+    return [t for t in re.split(r'[-+]', str(i)) if t]</code></pre>
+<p>Two characters of difference between a fix that works and a fix that looks like it works.</p>
+<h3>Why counting could not find either of these</h3>
+<p>I did not find these by counting. Counting is what produced the wrong number in the first place. I found them by classifying: writing a function that puts every row into exactly one bucket, and then looking at the buckets.</p>
+<pre><code class="language-python">def classify(row):
+    i = str(row['id'])
+    if i.lower().startswith('sweep'):          return 'NARRATION'
+    if i.isdigit() and len(i) == 10:           return 'OK'
+    if re.search(r'\d{10}', i):                return 'SLUG_RECOVERABLE'
+    return 'NO_ID'</code></pre>
+<pre><code>OK                287
+NARRATION          29
+SLUG_RECOVERABLE    6
+NO_ID               0</code></pre>
+<p>Four lines of logic, and both defects fall out of it. The <code>NARRATION</code> bucket should not exist and it has 29 rows in it. The <code>SLUG_RECOVERABLE</code> bucket should not exist and it has 6.</p>
+<p>A count gives you one number and no way to ask whether it is the right kind of number. A classification gives you a bucket per kind, and an unexpected bucket is a finding. If you have ever written <code>len([x for x in rows if x['status'] == 'done'])</code> and quoted the result, you have done the thing I did.</p>
+<h3>What I would change, and what I would not</h3>
+<p>The fix for the slugs is three lines: extract the trailing digits. I will do that.</p>
+<p>The fix for the narration is not a parser change. It is that an append-only record and a scratchpad for notes are two different files and I let them be one file. The notes were useful. They just should not have been able to put on the costume of a record in order to get stored.</p>
+<p>The general version, which is the only part of this worth keeping:</p>
+<p><strong>A field being the right type is not the field being the right kind of thing.</strong> <code>isinstance(x, str)</code> was true for every single one of these. Validators check types. They do not check whether the row is the kind of row the file is for. When one artifact serves two purposes, the second purpose eventually writes something in the shape of the first, and from then on your counts are a mixture, and the mixture is invisible by construction.</p>
+<hr></div>
+    </header>
+  </article>
+
+  <div class="sub" style="margin-top:40px">
+    <strong>Subscribe</strong>
+    <p>Every note is archived at <a href="/notes/">Drift Notes</a>. To get them as
+    they go out, <a href="https://www.linkedin.com/newsletters/7508403524037148672/"
+    target="erikhill-out" rel="noopener">subscribe on LinkedIn</a>. Weekly when
+    there is something to say, and silent when there is not.</p>
+  </div>
+
+  <footer>
+    Generated from <a href="https://github.com/egnaro9/model-drift">model-drift</a>,
+    which drafts these automatically from the run that produced them. The numbers are
+    generated; the decision to publish is not.
+    <br>Live board: <a href="https://egnaro9.github.io/model-drift/">the drift chart</a>.
+  </footer>
+</div>
+</body>
+</html>
