@@ -32,8 +32,8 @@ contract** backed by a **replayable evidence bundle**.
   and [registry](https://erikhill.dev/vac-protocol/) (12 accepted
   bundles, none pending, two-gated acceptance: structural verification, then
   semantic replay by the issuer's own deterministic grader). Every bundle is
-  pinned by sha256 to a commit and replayed weekly in CI; 11 of 12 replayed
-  green on 2026-10-19. Two were once refused by the verifier over their own
+  pinned by sha256 to a commit and replayed weekly in CI; 11 accepted claims
+  replay green weekly, and model-drift/vac is invalidated (weekly replay red since 2026-10-19). Two were once refused by the verifier over their own
   evidence and stayed unreplayable until repaired.
 - **[vac-gate](https://github.com/egnaro9/vac-gate)**: a composite GitHub
   Action: no verified contract, no green check.
