@@ -71,79 +71,82 @@ def test_splice_missing_end_marker_raises():
 
 # --- main(): the refuse-or-write policy, run offline over file:// -----------
 
-def test_main_writes_good_paragraph(tmp_path):
+
+def test_main_writes_pointer_with_et_timestamp(tmp_path):
     page = _page(tmp_path)
-    rc = rd.main(["--source", _src(tmp_path, {"html": GOOD, "updated": "2026-07-20"}),
+    # 2026-07-20T12:00:00Z is 8:00 AM ET (EDT).
+    rc = rd.main(["--source", _src(tmp_path, {"updated": "2026-07-20T12:00:00Z"}),
                   "--index", str(page)])
     assert rc == 0
-    assert GOOD in page.read_text(encoding="utf-8")
-    assert "old placeholder" not in page.read_text(encoding="utf-8")
+    body = page.read_text(encoding="utf-8")
+    assert "live board" in body
+    assert "17 models across 5 labs" in body
+    assert "8:00 AM ET" in body
+    assert "20 Jul 2026" in body
+    assert "old placeholder" not in body
+    assert "Sonnet" not in body
+    para = body[body.find("-->", body.find("drift:start")) + 3:body.find("drift:end")]
+    assert "\u2014" not in para and "\u2013" not in para
 
 
-def test_main_wraps_bare_paragraph_in_p(tmp_path):
+def test_main_wraps_pointer_in_a_single_p(tmp_path):
     page = _page(tmp_path)
-    rd.main(["--source", _src(tmp_path, {"html": GOOD}), "--index", str(page)])
-    assert f"<p>{GOOD}</p>" in page.read_text(encoding="utf-8")
+    rd.main(["--source", _src(tmp_path, {"updated": "2026-07-20T12:00:00Z"}),
+             "--index", str(page)])
+    body = page.read_text(encoding="utf-8")
+    assert body.count("<p>") == 1
+    assert "<p>A frozen" in body
 
 
-def test_main_refuses_too_short(tmp_path):
+def test_main_refuses_missing_updated(tmp_path):
     page = _page(tmp_path)
     before = page.read_text(encoding="utf-8")
-    rc = rd.main(["--source", _src(tmp_path, {"html": "too short"}), "--index", str(page)])
-    assert rc == 1
-    assert page.read_text(encoding="utf-8") == before  # unchanged
-
-
-def test_main_refuses_disallowed_tag(tmp_path):
-    # An <img/onerror=...> is exactly the payload the old block-list walked past.
-    page = _page(tmp_path)
-    before = page.read_text(encoding="utf-8")
-    payload = {"html": "<p>a paragraph long enough to pass the length gate, "
-                        "but with a sneaky <img/onerror=alert(1)> in the middle "
-                        "that the allow-list must catch and refuse outright.</p>"}
-    rc = rd.main(["--source", _src(tmp_path, payload), "--index", str(page)])
+    rc = rd.main(["--source", _src(tmp_path, {"html": GOOD}), "--index", str(page)])
     assert rc == 1
     assert page.read_text(encoding="utf-8") == before
 
 
-def test_main_refuses_event_handler(tmp_path):
+def test_main_refuses_unparseable_updated(tmp_path):
     page = _page(tmp_path)
     before = page.read_text(encoding="utf-8")
-    payload = {"html": "<p>a long-enough paragraph with an inline handler "
-                       "<a href='#' onclick='steal()'>click</a> that must be "
-                       "refused even though every tag is on the allow-list.</p>"}
-    rc = rd.main(["--source", _src(tmp_path, payload), "--index", str(page)])
+    rc = rd.main(["--source", _src(tmp_path, {"updated": "<img/onerror=alert(1)>"}),
+                  "--index", str(page)])
+    assert rc == 1
+    assert page.read_text(encoding="utf-8") == before
+    rc = rd.main(["--source", _src(tmp_path, {"updated": "not a date"}),
+                  "--index", str(page)])
     assert rc == 1
     assert page.read_text(encoding="utf-8") == before
 
 
-def test_main_refuses_nested_markers(tmp_path):
+def test_main_date_only_updated_has_no_clock(tmp_path):
     page = _page(tmp_path)
-    before = page.read_text(encoding="utf-8")
-    payload = {"html": "<p>a long-enough paragraph that tries to smuggle a "
-                       "drift:start marker inside itself, which would break the "
-                       "next splice and must therefore be refused up front.</p>"}
-    rc = rd.main(["--source", _src(tmp_path, payload), "--index", str(page)])
-    assert rc == 1
-    assert page.read_text(encoding="utf-8") == before
+    rc = rd.main(["--source", _src(tmp_path, {"updated": "2026-12-02"}),
+                  "--index", str(page)])
+    assert rc == 0
+    body = page.read_text(encoding="utf-8")
+    assert "2 Dec 2026" in body
+    assert "AM ET" not in body and "PM ET" not in body
 
 
 def test_main_check_reports_behind_without_writing(tmp_path):
     page = _page(tmp_path)
     before = page.read_text(encoding="utf-8")
-    rc = rd.main(["--source", _src(tmp_path, {"html": GOOD}), "--index", str(page), "--check"])
-    assert rc == 1                                   # behind
-    assert page.read_text(encoding="utf-8") == before  # but wrote nothing
+    rc = rd.main(["--source", _src(tmp_path, {"updated": "2026-07-20T12:00:00Z"}),
+                  "--index", str(page), "--check"])
+    assert rc == 1
+    assert page.read_text(encoding="utf-8") == before
 
 
 def test_main_idempotent_second_run_is_noop(tmp_path):
     page = _page(tmp_path)
-    src = _src(tmp_path, {"html": GOOD})
+    src = _src(tmp_path, {"updated": "2026-07-20T12:00:00Z"})
     rd.main(["--source", src, "--index", str(page)])
     after_first = page.read_text(encoding="utf-8")
-    rc = rd.main(["--source", src, "--index", str(page)])  # already matches
+    rc = rd.main(["--source", src, "--index", str(page)])
     assert rc == 0
-    assert page.read_text(encoding="utf-8") == after_first  # no second change
+    assert page.read_text(encoding="utf-8") == after_first
+
 
 
 def test_main_unreadable_source_refuses(tmp_path):
@@ -197,23 +200,15 @@ def test_house_style_moves_only_punctuation():
     assert words(out) == words(GENERATED_WITH_DASHES)
 
 
-def test_main_writes_the_page_without_em_dashes(tmp_path):
+
+def test_main_pointer_has_no_em_or_en_dash(tmp_path):
     page = _page(tmp_path)
-    rc = rd.main(["--source", _src(tmp_path, {"html": GENERATED_WITH_DASHES}),
+    rc = rd.main(["--source", _src(tmp_path, {"updated": "2026-12-02T06:39:56Z"}),
                   "--index", str(page)])
     assert rc == 0
     body = page.read_text(encoding="utf-8")
     para = body[body.find("-->", body.find("drift:start")) + 3:body.find("drift:end")]
-    assert "\u2014" not in para
-    assert "GPT-5 nano at 100%" in para
-
-
-def test_main_refuses_an_em_dash_it_cannot_place(tmp_path):
-    """A dash with no spaces around it has no safe replacement. Refuse and
-    leave the page alone, as every other refusal here does."""
-    page = _page(tmp_path)
-    before = page.read_text(encoding="utf-8")
-    rc = rd.main(["--source", _src(tmp_path, {"html": GOOD + " A\u2014B."}),
-                  "--index", str(page)])
-    assert rc == 1
-    assert page.read_text(encoding="utf-8") == before
+    assert "\u2014" not in para and "\u2013" not in para
+    assert "1:39 AM ET" in para
+    assert "2 Dec 2026" in para
+    assert "live board" in para
