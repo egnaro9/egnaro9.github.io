@@ -29,11 +29,12 @@ contract** backed by a **replayable evidence bundle**.
   committed contract independently re-graded in CI; five of eight certifications earned
   entirely inside GitHub Actions.
 - **[vac-protocol](https://github.com/egnaro9/vac-protocol)**: the VAC spec
-  and [registry](https://erikhill.dev/vac-protocol/) (12 accepted
-  bundles, none pending, two-gated acceptance: structural verification, then
-  semantic replay by the issuer's own deterministic grader). Every bundle is
-  pinned by sha256 to a commit and replayed weekly in CI; 11 of 12 replayed
-  green on 2026-10-19. Two were once refused by the verifier over their own
+  and [registry](https://erikhill.dev/vac-protocol/) (11 accepted
+  bundles, 1 invalidated, none pending, two-gated acceptance: structural verification, then
+  semantic replay by the issuer's own deterministic grader). Accepted bundles are
+  pinned by sha256 to a commit and replayed weekly in CI. model-drift/vac has failed
+  every weekly replay since 2026-10-19 and is invalidated; the other 11 were green
+  on 2026-11-30. Two were once refused by the verifier over their own
   evidence and stayed unreplayable until repaired.
 - **[vac-gate](https://github.com/egnaro9/vac-gate)**: a composite GitHub
   Action: no verified contract, no green check.
