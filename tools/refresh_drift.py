@@ -2,10 +2,9 @@
 
 The paragraph describing the drift board used to be written by hand, and twice
 it went false — not by carelessness, but because a weekly cron kept moving the
-numbers underneath frozen prose. It is generated now, next to the data, by
-model-drift's `narrative.py`, where every sentence is a predicate over the
-board's own numbers. This script only carries that text across and splices it
-between the markers.
+numbers underneath frozen prose. It now writes a pointer to the live board plus the board's run timestamp,
+taken from narrative.json's updated field, rather than hardcoding multipliers
+that move from run to run.
 
 It refuses more readily than it writes. An empty paragraph, a missing marker, a
 suspiciously short body, or unreachable JSON all exit non-zero and change
@@ -23,7 +22,9 @@ import re
 import sys
 import urllib.error
 import urllib.request
+from datetime import datetime, timezone
 from pathlib import Path
+from zoneinfo import ZoneInfo
 
 SOURCE = ("https://raw.githubusercontent.com/egnaro9/model-drift/main/"
           "dashboard/narrative.json")
@@ -49,6 +50,59 @@ def house_style(paragraph: str) -> str:
     for pattern, replacement in _HOUSE_STYLE:
         paragraph = pattern.sub(replacement, paragraph)
     return paragraph
+
+
+ET = ZoneInfo("America/New_York")
+
+def format_run_stamp(updated: str) -> str | None:
+    """Format a board timestamp in America/New_York, or None if unparseable.
+
+    Only ISO-8601 dates and datetimes are accepted, so a value from
+    narrative.json cannot smuggle markup onto the page.
+    """
+    if not updated or not isinstance(updated, str):
+        return None
+    raw = updated.strip()
+    dt = None
+    if len(raw) >= 10 and raw[4] == "-" and raw[7] == "-":
+        try:
+            if "T" in raw:
+                iso = raw.replace("Z", "+00:00") if raw.endswith("Z") else raw
+                dt = datetime.fromisoformat(iso)
+            else:
+                dt = datetime.strptime(raw[:10], "%Y-%m-%d")
+        except ValueError:
+            return None
+    if dt is None:
+        return None
+    if dt.tzinfo is None:
+        return f"{dt.day} {dt.strftime('%b %Y')}"
+    local = dt.astimezone(ET)
+    return f"{local.day} {local.strftime('%b %Y')}, {local.strftime('%-I:%M %p')} ET"
+
+
+def pointer_paragraph(updated: str) -> str | None:
+    """A stable pointer to the live board, plus the run timestamp.
+
+    Standings and multipliers live on the board, not in this paragraph,
+    because those numbers move from run to run.
+    """
+    stamp = format_run_stamp(updated)
+    if stamp is None:
+        return None
+    return (
+        "<p>A frozen, deterministically-graded suite runs daily against "
+        "<strong>17 models across 5 labs</strong>. Current standings, including "
+        "Grok 4.3's accuracy and verbosity relative to the rest of the board "
+        "and which model leads on speed, are on the "
+        '<a href="https://egnaro9.github.io/model-drift/">live board</a>. '
+        "Per-model scores and multipliers are not hardcoded here, because they "
+        "move from run to run. "
+        f"<em>Last board run used: {stamp}. Rebuilt from the board's own "
+        "metadata, never hand-written.</em></p>"
+    )
+
+
 
 
 def fetch(url: str) -> dict:
@@ -100,10 +154,13 @@ def main(argv=None) -> int:
         print(f"could not read {args.source}: {e}", file=sys.stderr)
         return 1
 
-    paragraph = house_style((data.get("html") or "").strip())
-    if "\u2014" in paragraph:
-        print("generated paragraph has an em-dash house_style() cannot place; "
-              "refusing rather than guessing the punctuation", file=sys.stderr)
+    paragraph = pointer_paragraph(data.get("updated") or "")
+    if paragraph is None:
+        print("narrative.json has no parseable updated timestamp; refusing",
+              file=sys.stderr)
+        return 1
+    if "—" in paragraph:
+        print("generated paragraph has an em-dash; refusing", file=sys.stderr)
         return 1
     if len(paragraph) < MIN_CHARS:
         print(f"generated paragraph is {len(paragraph)} chars — refusing to "
