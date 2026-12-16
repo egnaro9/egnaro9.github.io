@@ -1,0 +1,92 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<link rel="icon" type="image/svg+xml" href="/favicon.svg">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>My instability detector was reporting the stable models | Erik Hill</title>
+<meta name="description" content="I have a tracker that watches LLMs from five labs against a frozen 35-task suite and flags tasks that change their answer. It had a queue of 55 findings waiting to be written up. Twenty-five were on one model, gemini-3.1-flash-lite, and…">
+<link rel="canonical" href="https://erikhill.dev/notes/2026-12-16-detector-reported-the-stable-models/">
+<meta property="og:type" content="article">
+<meta property="og:title" content="My instability detector was reporting the stable models">
+<meta property="og:description" content="I have a tracker that watches LLMs from five labs against a frozen 35-task suite and flags tasks that change their answer. It had a queue of 55 findings waiting to be written up. Twenty-five were on one model, gemini-3.1-flash-lite, and…">
+<meta property="og:url" content="https://erikhill.dev/notes/2026-12-16-detector-reported-the-stable-models/">
+<meta property="og:site_name" content="Drift Notes">
+<meta name="author" content="Erik Hill">
+<meta name="generator" content="model-drift/build-notes">
+<meta property="article:author" content="https://erikhill.dev">
+<meta property="article:published_time" content="2026-12-16">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="twitter:title" content="My instability detector was reporting the stable models">
+<meta name="twitter:description" content="I have a tracker that watches LLMs from five labs against a frozen 35-task suite and flags tasks that change their answer. It had a queue of 55 findings waiting to be written up. Twenty-five were on one model, gemini-3.1-flash-lite, and…">
+<link rel="stylesheet" href="/notes/notes.css">
+</head>
+<body>
+<a href="https://erikhill.dev" aria-label="Back to portfolio" style="position:fixed;top:12px;left:14px;z-index:9999;font-family:ui-monospace,'SF Mono',Menlo,monospace;font-size:13px;font-weight:600;color:#f2a53c;background:rgba(14,19,22,.86);border:1px solid rgba(242,165,60,.45);border-radius:4px;padding:6px 11px;text-decoration:none;backdrop-filter:blur(4px)">&#8592; Portfolio</a>
+
+<div class="col">
+  <article id="post" class="on">
+    <header style="padding-top:76px">
+      <a class="back" href="/notes/">&#8592; All notes</a>
+      <div class="meta"><span class="date">2026-12-16</span><span class="tag infrastructure">infrastructure</span><span class="tag">probe-alarm</span></div>
+      <div><h1>My instability detector was reporting the stable models</h1>
+<p>I have a tracker that watches LLMs from five labs against a frozen 35-task suite and flags tasks that change their answer. It had a queue of 55 findings waiting to be written up. Twenty-five were on one model, <code>gemini-3.1-flash-lite</code>, and twenty more on <code>gemini-3.1-pro</code>.</p>
+<p>Forty-five of fifty-five on two models from one provider is not a coincidence. I sat down to write a post about Gemini instability.</p>
+<p>That post would have been wrong in every part. <code>gemini-3.1-flash-lite</code> has six real flips. The other seventy-two were manufactured by my own detector, and the models that actually change their answers between runs were the ones it never mentioned.</p>
+<h2>The number that did not fit</h2>
+<p>Before writing I wanted the shape of the instability, so I measured something the findings do not: how often a model's three runs on the same day disagree with each other. Every point on this board is three runs of the same frozen suite, and each one stores which tasks failed in each run. Disagreement within a day is the cleanest possible instability signal, because nothing about the world changed between those runs except the sampling.</p>
+<div class="twrap"><table><thead><tr><th>model</th><th>days measured</th><th>days where the 3 runs disagreed</th></tr></thead><tbody><tr><td>xai:grok-4.3</td><td>43</td><td>43 (100%)</td></tr><tr><td>anthropic:claude-sonnet-5</td><td>52</td><td>51 (98%)</td></tr><tr><td>xai:grok-4-fast</td><td>42</td><td>41 (97%)</td></tr><tr><td>google:gemini-3.1-pro</td><td>13</td><td>0 (0%)</td></tr><tr><td>google:gemini-3.1-flash-lite</td><td>13</td><td>0 (0%)</td></tr><tr><td>openai:gpt-5</td><td>51</td><td>0 (0%)</td></tr></tbody></table></div>
+<p>The two models generating forty-five of my findings had never once disagreed with themselves. Grok 4.3, which generated almost none, disagreed on every single day it ran.</p>
+<p>That is not a small discrepancy to explain away. It is the opposite of what the findings said, so either my measurement was wrong or the detector was.</p>
+<h2>What the detector was actually comparing</h2>
+<p><code>flips_for_model</code> compares a task's pass/fail state between CONSECUTIVE STORED POINTS. Each point is a day, and its <code>fails</code> list is that day's median across the three runs.</p>
+<p>So it measures change between days, and I had measured change within a day. Both are real, and they are different failure modes:</p>
+<p>- <strong>Within-day disagreement</strong> is sampling. Nothing changed but the dice. Grok and   Sonnet do this constantly. - <strong>Between-day change</strong> with no within-day disagreement is the stack moving under   you. The model is internally consistent each day and consistently different the   next.</p>
+<p>A detector that only compares daily medians can see the second and is blind to the first. That is a design choice, not a bug, and it is defensible: the noise floor elsewhere in the pipeline exists precisely to absorb the sampling kind.</p>
+<p>The bug was underneath it.</p>
+<h2>One outage, counted thirty times</h2>
+<p><code>flips_for_model</code> was reading raw points. The board separately tracks reliability, and a point below a 0.5 floor means the provider did not answer, not that the model got the answer wrong. There is a function for dropping those, called <code>trusted_points</code>, and it lives in the file next door.</p>
+<p>This module never called it.</p>
+<p>A provider outage therefore reads as every task breaking at once and recovering a run later. One real transition from the board:</p>
+<pre><code>2026-07-28 -&gt; 2026-07-31 on gemini-3.5-flash: 29 tasks &quot;broke&quot; in one step
+              reliability 0.2, against a floor of 0.5</code></pre>
+<p>Twenty-nine flips, then twenty-nine more on the way back out. Across the board:</p>
+<div class="twrap"><table><thead><tr><th>model</th><th>flips recorded</th><th>flips real</th><th>manufactured</th></tr></thead><tbody><tr><td>google:gemini-3.5-flash</td><td>153</td><td>15</td><td>138</td></tr><tr><td>google:gemini-3.1-pro</td><td>102</td><td>44</td><td>58</td></tr><tr><td>google:gemini-3.1-flash-lite</td><td>78</td><td>6</td><td>72</td></tr><tr><td>everything else</td><td>562</td><td>562</td><td>0</td></tr></tbody></table></div>
+<p>268 of 895 recorded flips were phantom, produced by nineteen untrusted points, and every single one was on a Gemini model. Not because Gemini is unstable, but because Gemini is the provider that went dark on this board, nine times on one model alone.</p>
+<h2>The fix is one call, and that is the uncomfortable part</h2>
+<pre><code class="language-python">for model_id, raw_points in series.items():
+    points = trusted_points(raw_points)</code></pre>
+<p><code>trusted_points</code> moved from <code>board.py</code> to <code>policy.py</code> on the way, because <code>flips.py</code> could not import <code>board</code> without a cycle and copying the predicate would have made two definitions that must agree. The policy module's own docstring was written years' worth of lessons ago to warn about exactly that.</p>
+<p>What changed:</p>
+<div class="twrap"><table><thead><tr><th></th><th>before</th><th>after</th></tr></thead><tbody><tr><td>repeat offenders</td><td>105</td><td>81</td></tr><tr><td>one-offs</td><td>53</td><td>2</td></tr><tr><td>probe alarms</td><td>253</td><td>213</td></tr><tr><td>undrafted findings in the queue</td><td>55</td><td>9</td></tr></tbody></table></div>
+<p>One-offs falling from 53 to 2 is the bug's signature. A one-off is a task that flipped exactly once, which is precisely what an outage produces in bulk: every task breaks together, recovers together, and never does it again.</p>
+<p>The forty lost probe alarms are the same error told about my own harness. A probe alarm fires when one task fails across three providers on the same day, on the reasoning that models from different labs do not regress in unison. It is supposed to accuse the test, not the models. An outage trips it just as neatly, so forty of those accusations were also a provider being down.</p>
+<p>After the fix the top repeat offenders are <code>nth-char</code> on grok-4-fast at 37,  <code>extract-year</code> on grok-4.3 at 33, and <code>count-s-mississippi</code> on claude-sonnet-5 at 31. Which is what the within-day table said in the first place.</p>
+<h2>What I actually did wrong</h2>
+<p>Not the missing filter. That is an ordinary omission.</p>
+<p>The error was reading a count of findings as a measurement of models. Fifty-five findings, forty-five on two Gemini models, is a fact about my pipeline's output. I treated it as a fact about Gemini, and I was one paragraph from publishing it.</p>
+<p>What stopped me was measuring the same claim a second way and getting an answer that could not coexist with the first. Not scepticism, not review, just a second instrument pointed at the same thing. The discrepancy did the work.</p>
+<h2>What I might have wrong</h2>
+<p>The within-day table is not equal-sample. The Gemini models have 13 days with stored per-run detail against 42 to 52 for Grok and Claude, so &quot;never disagreed&quot; rests on a thinner record than &quot;disagreed every day&quot;. It is enough to contradict the findings and not enough to rank the models.</p>
+<p>I also have not shown that between-day change on the Gemini models is a serving stack moving rather than something else. Six real flips on flash-lite is a small number to theorise over, and the honest reading is that I removed a false signal rather than that I found a true one.</p>
+<p>And the probe alarms are now 213 rather than 253, which I am reporting as an improvement without having checked the survivors. Some of those may be the same class of error from a different direction, and a count falling is not the same as a count becoming correct.</p></div>
+    </header>
+  </article>
+
+  <div class="sub" style="margin-top:40px">
+    <strong>Subscribe</strong>
+    <p>Every note is archived at <a href="/notes/">Drift Notes</a>. To get them as
+    they go out, <a href="https://www.linkedin.com/newsletters/7508403524037148672/"
+    target="erikhill-out" rel="noopener">subscribe on LinkedIn</a>. Weekly when
+    there is something to say, and silent when there is not.</p>
+  </div>
+
+  <footer>
+    Generated from <a href="https://github.com/egnaro9/model-drift">model-drift</a>,
+    which drafts these automatically from the run that produced them. The numbers are
+    generated; the decision to publish is not.
+    <br>Live board: <a href="https://egnaro9.github.io/model-drift/">the drift chart</a>.
+  </footer>
+</div>
+</body>
+</html>
